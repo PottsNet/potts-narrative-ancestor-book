@@ -1,0 +1,111 @@
+name: Publish verified regular release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Regular release version without v
+        required: true
+        type: string
+      package_run_id:
+        description: Successful Narrative book browser verification run ID
+        required: true
+        type: string
+      tested_commit:
+        description: Full head SHA tested by the browser and package checks
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: narrative-regular-release
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ inputs.version }}
+      RUN_ID: ${{ inputs.package_run_id }}
+      TESTED: ${{ inputs.tested_commit }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Check tested source and regular update feed
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]]
+          [[ "$TESTED" =~ ^[0-9a-f]{40}$ ]]
+          grep -Fq "private const CUSTOM_VERSION = '$VERSION';" module.php
+          git merge-base --is-ancestor "$TESTED" HEAD
+          git diff --exit-code "$TESTED" HEAD -- module.php composer.json LICENSE README.md CHANGELOG.md resources latest-version.txt
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" > "$RUNNER_TEMP/run.json"
+          jq -e --arg sha "$TESTED" --arg repo "$GITHUB_REPOSITORY" '.name == "Narrative book browser verification" and .conclusion == "success" and .head_sha == $sha and .head_repository.full_name == $repo and .event == "pull_request"' "$RUNNER_TEMP/run.json"
+          gh api "repos/$GITHUB_REPOSITORY/contents/latest-version.txt?ref=main" > "$RUNNER_TEMP/feed.json"
+          python3 - "$VERSION" "$RUNNER_TEMP/feed.json" <<'PY'
+          import base64,json,re,sys
+          data=json.load(open(sys.argv[2]))
+          current=base64.b64decode(data['content']).decode().strip()
+          assert re.fullmatch(r'\d+\.\d+\.\d+',current)
+          assert tuple(map(int,current.split('.'))) < tuple(map(int,sys.argv[1].split('.')))
+          PY
+      - name: Verify archive from successful test run
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/package"
+          gh run download "$RUN_ID" --name verified-narrative-package --dir "$RUNNER_TEMP/package"
+          archive="potts_narrative_ancestor_book_v$VERSION.zip"
+          checksum="potts_narrative_ancestor_book_v$VERSION-SHA256SUMS.txt"
+          cd "$RUNNER_TEMP/package"
+          test "$(find . -maxdepth 1 -type f | wc -l)" -eq 2
+          test -f "$archive" && test -f "$checksum"
+          test "$(wc -l < "$checksum")" -eq 1
+          grep -Eq "^[a-f0-9]{64}  $archive$" "$checksum"
+          sha256sum -c "$checksum"
+          unzip -tq "$archive"
+          python3 - "$GITHUB_WORKSPACE" "$archive" "$VERSION" <<'PY'
+          import pathlib,sys,zipfile
+          base=pathlib.Path(sys.argv[1]); archive=sys.argv[2]; version=sys.argv[3]
+          files=['module.php','composer.json','LICENSE','README.md','CHANGELOG.md']
+          files += [p.relative_to(base).as_posix() for p in (base/'resources').rglob('*') if p.is_file()]
+          root='potts_narrative_ancestor_book/'
+          with zipfile.ZipFile(archive) as z:
+              names=[n for n in z.namelist() if not n.endswith('/')]
+              assert len(names)==len(set(names))
+              assert set(names)=={root+p for p in files+['latest-version.txt']}
+              for p in files: assert z.read(root+p)==(base/p).read_bytes(),p
+              assert z.read(root+'latest-version.txt').decode().strip()==version
+          PY
+      - name: Publish verified installation ZIP and then advance feed
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="v$VERSION"
+          if gh release view "$tag" >/dev/null 2>&1 || git show-ref --verify --quiet "refs/tags/$tag"; then
+            echo "Release or tag already exists: $tag" >&2
+            exit 1
+          fi
+          archive="$RUNNER_TEMP/package/potts_narrative_ancestor_book_v$VERSION.zip"
+          checksum=$(cut -d' ' -f1 "$RUNNER_TEMP/package/potts_narrative_ancestor_book_v$VERSION-SHA256SUMS.txt")
+          {
+            printf 'Maintenance release for webtrees 2.2.\n\n'
+            printf '%s\n' '- Apply webtrees visibility rules in books, search and HTML export.' '- Respect configured module access permissions for direct requests.' '- Verified on webtrees 2.2.7 and 2.2.8 with synthetic records.'
+            printf '\nInstall using the attached ZIP. SHA-256: `%s`\n' "$checksum"
+          } > "$RUNNER_TEMP/release-notes.md"
+          # A single installable ZIP is compatible with manager 3.2.0; retain checksum in release notes.
+          gh release create "$tag" "$archive" --target "$GITHUB_SHA" --draft --title "Potts Narrative Ancestor Book $tag" --notes-file "$RUNNER_TEMP/release-notes.md"
+          gh release view "$tag" --json isDraft,isPrerelease,assets --jq '.isDraft and (.isPrerelease|not) and (.assets|length==1)' | grep -Fx true
+          gh release edit "$tag" --draft=false --latest
+          gh release view "$tag" --json isDraft,isPrerelease,assets,url --jq '(.isDraft|not) and (.isPrerelease|not) and (.assets|length==1)' | grep -Fx true
+          blob_sha=$(jq -r .sha "$RUNNER_TEMP/feed.json")
+          feed=$(printf '%s\n' "$VERSION" | base64 -w0)
+          gh api --method PUT "repos/$GITHUB_REPOSITORY/contents/latest-version.txt" -f message="Advance regular update feed to $VERSION" -f content="$feed" -f sha="$blob_sha" -f branch=main --jq '.commit.sha'
