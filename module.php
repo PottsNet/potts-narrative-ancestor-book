@@ -29,7 +29,7 @@ return new class extends AbstractModule implements ModuleCustomInterface, Module
     use ModuleGlobalTrait;
 
     private const ROUTE_URL = '/tree/{tree}/potts-narrative-ancestor-book';
-    private const CUSTOM_VERSION = '0.8.3';
+    private const CUSTOM_VERSION = '0.8.4';
     private const GITHUB_REPO_URL = 'https://github.com/PottsNet/potts-narrative-ancestor-book';
     private const LATEST_VERSION_URL = 'https://raw.githubusercontent.com/PottsNet/potts-narrative-ancestor-book/main/latest-version.txt';
 
