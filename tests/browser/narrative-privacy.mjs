@@ -101,6 +101,11 @@ try{
  // Start a new guest context to avoid cached access settings in the existing session.
  const restrictedGuest=await makeContext();
  try{
+  // The first browser request completes webtrees' cookie-check redirect.
+  const warmup=await restrictedGuest.newPage();
+  await warmup.goto(route('/tree/narrative-fixture'),{waitUntil:'domcontentloaded'});
+  await warmup.waitForFunction(()=>document.title!=='Cookie check');
+  await warmup.close();
   for(const params of [opts,{...opts,download:'html'},{action:'search',q:'Visible'}]){
    const result=await restrictedGuest.request.get(book(params),{maxRedirects:0});
    assert.ok([302,401,403,404].includes(result.status()),'Direct request bypassed disabled guest access: '+result.status()+' '+(await result.text()).slice(0,700));
