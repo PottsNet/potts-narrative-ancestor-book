@@ -4,7 +4,7 @@ A custom webtrees module that creates a personalised narrative ancestor book fro
 
 ## Version
 
-0.8.3
+0.8.4
 
 ## What it does
 
@@ -30,7 +30,7 @@ A custom webtrees module that creates a personalised narrative ancestor book fro
 
 ### Manual installation
 
-1. Download the release ZIP named `potts_narrative_ancestor_book_v0.8.3.zip` from the GitHub release assets.
+1. Download the release ZIP named `potts_narrative_ancestor_book_v0.8.4.zip` from the GitHub release assets.
 2. Do **not** use GitHub’s automatic `Source code.zip` download for installation.
 3. Unzip the release package.
 4. Copy the included `potts_narrative_ancestor_book` folder into your webtrees `modules_v4` folder.
@@ -47,7 +47,7 @@ This module includes the public module metadata needed by webtrees and Custom Mo
 - `customModuleSupportUrl()` points to the GitHub repository.
 - The release asset contains the module folder at the top level, ready for `modules_v4`.
 
-After the GitHub repository and release are public, the Custom Module Manager can use the repository/release information to check versions and install the release asset.
+Custom Module Manager uses the public repository and regular release information to check versions and install the release asset.
 
 ## Upgrade notes
 
@@ -63,14 +63,12 @@ This module does not store generated books in the module folder, so replacing th
 
 For a new release:
 
-1. Update `CUSTOM_VERSION` in `module.php`.
-2. Update `latest-version.txt`.
-3. Update `README.md` and `CHANGELOG.md`.
-4. Commit the changes.
-5. Create and push a tag such as `v0.8.3`.
-6. Attach the generated ZIP asset named `potts_narrative_ancestor_book_v0.8.3.zip` to the GitHub release.
+1. Update `CUSTOM_VERSION`, `README.md` and `CHANGELOG.md` in a pull request.
+2. Wait for the webtrees browser checks and installation ZIP validation to pass.
+3. Merge the tested pull request.
+4. Run **Publish verified regular release** using the tested commit SHA, successful workflow run ID and version. The workflow verifies the package and publishes it before advancing `latest-version.txt`.
 
-If GitHub Actions is enabled, the included workflow will build the release ZIP when a `v*` tag is pushed.
+The package includes the installed release version in its own `latest-version.txt`. The public feed only advances after publication.
 
 ## Changelog
 
