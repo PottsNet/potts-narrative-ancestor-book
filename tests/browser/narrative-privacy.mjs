@@ -97,13 +97,13 @@ try{
  await checkBook(admin,true);
  assert.ok((await search(admin,'RestrictedNameToken')).some(row=>row.xref==='I1'));
  // Menu permissions must also govern direct search, book and export requests.
- sql("import sqlite3,sys\nwith sqlite3.connect(sys.argv[1]) as db:\n db.execute(\"UPDATE wt_module_privacy SET access_level=0 WHERE module_name=?\",(sys.argv[2],))",moduleName);
+ sql("import sqlite3,sys\nwith sqlite3.connect(sys.argv[1]) as db:\n ident=db.execute(\"SELECT gedcom_id FROM wt_gedcom WHERE gedcom_name='narrative-fixture'\").fetchone()[0]\n interface=chr(92).join(['Fisharebest','Webtrees','Module','ModuleMenuInterface'])\n db.execute(\"DELETE FROM wt_module_privacy WHERE gedcom_id=? AND module_name=? AND interface=?\",(ident,sys.argv[2],interface))\n db.execute(\"INSERT INTO wt_module_privacy (gedcom_id,interface,module_name,access_level) VALUES (?,?,?,0)\",(ident,interface,sys.argv[2]))\n row=db.execute(\"SELECT access_level FROM wt_module_privacy WHERE gedcom_id=? AND module_name=? AND interface=?\",(ident,sys.argv[2],interface)).fetchone()\n assert row==(0,),row",moduleName);
  // Start a new guest context to avoid cached access settings in the existing session.
  const restrictedGuest=await makeContext();
  try{
   for(const params of [opts,{...opts,download:'html'},{action:'search',q:'Visible'}]){
    const result=await restrictedGuest.request.get(book(params),{maxRedirects:0});
-   assert.ok([302,401,403,404].includes(result.status()),'Direct request bypassed disabled guest access: '+result.status());
+   assert.ok([302,401,403,404].includes(result.status()),'Direct request bypassed disabled guest access: '+result.status()+' '+(await result.text()).slice(0,700));
   }
  }finally{await restrictedGuest.close();}
  console.log('PASS real webtrees narrative visibility, private names, facts, family links, direct access and HTML export');
