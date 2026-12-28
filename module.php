@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Fisharebest\Webtrees\Auth;
 use Fisharebest\Webtrees\DB;
 use Fisharebest\Webtrees\Family;
+use Fisharebest\Webtrees\GedcomRecord;
 use Fisharebest\Webtrees\I18N;
 use Fisharebest\Webtrees\Individual;
 use Fisharebest\Webtrees\Menu;
@@ -126,6 +127,7 @@ return new class extends AbstractModule implements ModuleCustomInterface, Module
     {
         $tree = $request->getAttribute('tree');
         assert($tree instanceof Tree);
+        Auth::checkComponentAccess($this, ModuleMenuInterface::class, $tree, Auth::user());
 
         $query = $request->getQueryParams();
 
@@ -209,6 +211,49 @@ return new class extends AbstractModule implements ModuleCustomInterface, Module
             'error' => $error,
             'book' => $book,
         ]);
+    }
+
+    /** Use webtrees' own record, fact and linked-record privacy filters. */
+    private function visibleGedcom(object $record): string
+    {
+        return $record instanceof GedcomRecord && $record->canShow()
+            ? $record->privatizeGedcom(Auth::accessLevel($record->tree()))
+            : '';
+    }
+
+    /** Name facts may have their own access restriction. */
+    private function visibleNames(Individual $person): array
+    {
+        $names = [];
+        foreach ($person->facts(['NAME']) as $fact) {
+            $name = trim(preg_replace('/\s+/u', ' ', str_replace('/', ' ', $fact->value())) ?? '');
+            if ($name !== '') {
+                $names[] = $name;
+            }
+        }
+
+        return $names;
+    }
+
+    private function visibleName(Individual $person): string
+    {
+        return $this->visibleNames($person)[0] ?? I18N::translate('Private');
+    }
+
+    private function visibleSex(Individual $person): string
+    {
+        $sex = $person->facts(['SEX'])->first();
+        return $sex === null ? 'U' : $sex->value();
+    }
+
+    private function visibleLink(GedcomRecord $record, string $tag, GedcomRecord $target): bool
+    {
+        return preg_match('/^1\s+' . preg_quote($tag, '/') . '\s+@' . preg_quote($target->xref(), '/') . '@\s*$/m', $this->visibleGedcom($record)) === 1;
+    }
+
+    private function visibleSpouse(Family $family, Individual $person): bool
+    {
+        return $person->canShow() && ($this->visibleLink($family, 'HUSB', $person) || $this->visibleLink($family, 'WIFE', $person));
     }
 
     private function individual(string $xref, Tree $tree): ?Individual
@@ -528,6 +573,18 @@ return new class extends AbstractModule implements ModuleCustomInterface, Module
                 continue;
             }
 
+            // A database name hit alone does not imply that the matched name is visible.
+            $needle = mb_strtolower($term);
+            $visible_match = false;
+            foreach ($this->visibleNames($individual) as $visible_name) {
+                if (mb_stripos($visible_name, $needle) !== false) {
+                    $visible_match = true;
+                    break;
+                }
+            }
+            if (!$visible_match) {
+                continue;
+            }
             $seen[$xref] = true;
             $results[] = $this->searchResultForIndividual($individual);
 
@@ -544,7 +601,7 @@ return new class extends AbstractModule implements ModuleCustomInterface, Module
      */
     private function searchResultForIndividual(Individual $individual): array
     {
-        $name = strip_tags($individual->fullName());
+        $name = strip_tags($this->visibleName($individual));
         $birth = $this->yearFromEvent($this->firstEvent($individual, 'BIRT'));
         $death = $this->yearFromEvent($this->firstEvent($individual, 'DEAT'));
         $life = trim($birth . '–' . $death, '–');
@@ -632,14 +689,14 @@ return new class extends AbstractModule implements ModuleCustomInterface, Module
 
         $generation_labels = [];
         foreach (array_keys($by_generation) as $generation_number) {
-            $generation_labels[(int) $generation_number] = $this->generationLabel((int) $generation_number, (string) ($options['wording'] ?? 'your'), strip_tags($root->fullName()));
+            $generation_labels[(int) $generation_number] = $this->generationLabel((int) $generation_number, (string) ($options['wording'] ?? 'your'), strip_tags($this->visibleName($root)));
         }
 
         $book_sections = (string) ($options['book_sections'] ?? 'personalised');
 
         return [
-            'title' => I18N::translate('Ancestors of %s', $root->fullName()),
-            'root_name' => $root->fullName(),
+            'title' => I18N::translate('Ancestors of %s', $this->visibleName($root)),
+            'root_name' => $this->visibleName($root),
             'root_xref' => $root->xref(),
             'generations' => $generations,
             'people_count' => count($seen),
@@ -702,9 +759,9 @@ return new class extends AbstractModule implements ModuleCustomInterface, Module
             return [];
         }
 
-        $root_name = strip_tags($root->fullName());
+        $root_name = strip_tags($this->visibleName($root));
         $use_you = $wording === 'your';
-        $pronouns = $this->pronouns($root->sex(), false);
+        $pronouns = $this->pronouns($this->visibleSex($root), false);
         $generation_word = $generations === 1 ? 'generation' : 'generations';
         $people_word = $people_count === 1 ? 'recorded person' : 'recorded people';
         $detail_label = match ($story_detail) {
@@ -761,9 +818,9 @@ return new class extends AbstractModule implements ModuleCustomInterface, Module
             return [];
         }
 
-        $root_name = strip_tags($root->fullName());
+        $root_name = strip_tags($this->visibleName($root));
         $use_you = $wording === 'your';
-        $pronouns = $this->pronouns($root->sex(), false);
+        $pronouns = $this->pronouns($this->visibleSex($root), false);
         $inheritance_phrase = $use_you ? 'you' : $root_name;
         $past_phrase = $use_you ? 'you' : (string) $pronouns['object'];
 
@@ -868,9 +925,9 @@ return new class extends AbstractModule implements ModuleCustomInterface, Module
         $parents = [];
 
         foreach ($person->childFamilies() as $family) {
-            if ($family instanceof Family) {
+            if ($family instanceof Family && $family->canShow() && $this->visibleLink($person, 'FAMC', $family)) {
                 foreach ($family->spouses() as $parent) {
-                    if ($parent instanceof Individual && $parent->canShow()) {
+                    if ($parent instanceof Individual && $this->visibleSpouse($family, $parent)) {
                         $parents[] = $parent;
                     }
                 }
@@ -887,19 +944,19 @@ return new class extends AbstractModule implements ModuleCustomInterface, Module
      */
     private function profile(Individual $root, Individual $person, int $distance, array $path, string $direct_child_xref, array $options): array
     {
-        $relationship = $this->relationshipLabel($distance, $person->sex(), (string) $options['wording']);
+        $relationship = $this->relationshipLabel($distance, $this->visibleSex($person), (string) $options['wording']);
         $birth = $this->firstEvent($person, 'BIRT');
         $notes = ($options['include_notes'] && (($options['story_detail'] ?? 'detailed') === 'research')) ? $this->notes($person) : [];
         $families = $this->spouseFamilyProfiles($person, (bool) $options['include_children'], $distance, $direct_child_xref, (string) $options['wording']);
 
         return [
             'xref' => $person->xref(),
-            'name' => $person->fullName(),
+            'name' => $this->visibleName($person),
             'relationship' => $relationship,
             'line' => $path !== [] ? implode(' → ', $path) : '',
             'birth_year' => $this->yearFromEvent($birth),
             'birth_place' => $this->shortPlace((string) ($birth['place'] ?? '')),
-            'surname' => $this->surnameFromName($person->fullName()),
+            'surname' => $this->surnameFromName($this->visibleName($person)),
             'photo_html' => $options['include_media'] ? $person->displayImage(90, 90, 'crop', ['class' => 'nab-photo-img']) : '',
             'paragraphs' => $this->chronologicalNarrativeParagraphs($person, $relationship, $birth, $families, $options),
             'notes' => $notes,
@@ -915,7 +972,7 @@ return new class extends AbstractModule implements ModuleCustomInterface, Module
      */
     private function chronologicalNarrativeParagraphs(Individual $person, string $relationship, array $birth, array $families, array $options): array
     {
-        $p = $this->pronouns($person->sex(), $relationship === 'you');
+        $p = $this->pronouns($this->visibleSex($person), $relationship === 'you');
         $paragraphs = [];
         $intro = $this->introParagraph($person, $relationship, $birth, $p);
 
@@ -983,16 +1040,8 @@ return new class extends AbstractModule implements ModuleCustomInterface, Module
     {
         $names = [];
 
-        foreach ($person->childFamilies() as $family) {
-            if (!$family instanceof Family || !$family->canShow()) {
-                continue;
-            }
-
-            foreach ($family->spouses() as $parent) {
-                if ($parent instanceof Individual && $parent->canShowName()) {
-                    $names[] = strip_tags($parent->fullName());
-                }
-            }
+        foreach ($this->parents($person) as $parent) {
+            $names[] = $this->visibleName($parent);
         }
 
         return array_values(array_unique($names));
@@ -1006,7 +1055,7 @@ return new class extends AbstractModule implements ModuleCustomInterface, Module
      */
     private function introParagraph(Individual $person, string $relationship, array $birth, array $p): string
     {
-        $name = strip_tags($person->fullName());
+        $name = strip_tags($this->visibleName($person));
         $when_where = $birth !== [] ? $this->eventWhenWhere($birth) : '';
         $is_self = !empty($p['is_self']);
         $sentences = [];
@@ -1821,7 +1870,7 @@ return new class extends AbstractModule implements ModuleCustomInterface, Module
         if (!empty($p['is_self'])) {
             $parents = $spouse !== '' && $spouse !== I18N::translate('an unknown spouse') ? 'you and ' . $spouse : 'you';
         } else {
-            $parent_name = strip_tags($person->fullName());
+            $parent_name = strip_tags($this->visibleName($person));
             $parents = $spouse !== '' && $spouse !== I18N::translate('an unknown spouse') ? $parent_name . ' and ' . $spouse : $parent_name;
         }
 
@@ -2710,7 +2759,7 @@ return new class extends AbstractModule implements ModuleCustomInterface, Module
         $profiles = [];
 
         foreach ($person->spouseFamilies() as $family) {
-            if (!$family instanceof Family || !$family->canShow()) {
+            if (!$family instanceof Family || !$family->canShow() || !$this->visibleLink($person, 'FAMS', $family)) {
                 continue;
             }
 
@@ -2719,13 +2768,13 @@ return new class extends AbstractModule implements ModuleCustomInterface, Module
 
             if ($include_children) {
                 foreach ($family->children() as $child) {
-                    if ($child instanceof Individual && $child->canShowName()) {
+                    if ($child instanceof Individual && $child->canShow() && $this->visibleLink($family, 'CHIL', $child)) {
                         $family_status = $this->childFamilyStatus($family, $child);
                         $adoption = $family_status === 'adopted' ? $this->childAdoptionEvent($child, $family) : [];
 
                         $children[] = [
                             'xref' => $child->xref(),
-                            'name' => strip_tags($child->fullName()),
+                            'name' => strip_tags($this->visibleName($child)),
                             'role' => $this->childRole($child),
                             'family_status' => $family_status,
                             'relationship' => $this->childRelationshipLabel($child, $distance, $direct_child_xref, $wording),
@@ -2737,7 +2786,7 @@ return new class extends AbstractModule implements ModuleCustomInterface, Module
             }
 
             $profiles[] = [
-                'spouse_name' => $spouse instanceof Individual && $spouse->canShowName() ? strip_tags($spouse->fullName()) : I18N::translate('an unknown spouse'),
+                'spouse_name' => $spouse instanceof Individual && $this->visibleSpouse($family, $spouse) ? $this->visibleName($spouse) : I18N::translate('an unknown spouse'),
                 'marriage' => $this->firstEvent($family, 'MARR'),
                 'children' => $children,
             ];
@@ -2748,7 +2797,7 @@ return new class extends AbstractModule implements ModuleCustomInterface, Module
 
     private function childRole(Individual $child): string
     {
-        return match ($child->sex()) {
+        return match ($this->visibleSex($child)) {
             'M' => I18N::translate('son'),
             'F' => I18N::translate('daughter'),
             default => I18N::translate('child'),
@@ -2777,7 +2826,7 @@ return new class extends AbstractModule implements ModuleCustomInterface, Module
     private function childFamilyStatus(Family $family, Individual $child): string
     {
         $child_xref = preg_quote($child->xref(), '/');
-        $family_gedcom = method_exists($family, 'gedcom') ? (string) $family->gedcom() : '';
+        $family_gedcom = $this->visibleGedcom($family);
 
         if (preg_match('/^1\s+CHIL\s+@' . $child_xref . '@(?:\R[2-9]\s+[^\r\n]*)*/mi', $family_gedcom, $match)) {
             $block = mb_strtolower($match[0]);
@@ -2791,7 +2840,7 @@ return new class extends AbstractModule implements ModuleCustomInterface, Module
             }
         }
 
-        $child_gedcom = method_exists($child, 'gedcom') ? (string) $child->gedcom() : '';
+        $child_gedcom = $this->visibleGedcom($child);
         $family_xref = method_exists($family, 'xref') ? preg_quote((string) $family->xref(), '/') : '';
 
         if ($family_xref !== '' && preg_match('/^1\s+FAMC\s+@' . $family_xref . '@(?:\R[2-9]\s+[^\r\n]*)*/mi', $child_gedcom, $match)) {
@@ -2844,8 +2893,8 @@ return new class extends AbstractModule implements ModuleCustomInterface, Module
         $events = $this->events($child, ['ADOP']);
 
         if ($events !== []) {
-            if ($family_xref !== '' && method_exists($child, 'gedcom')) {
-                $child_gedcom = (string) $child->gedcom();
+            if ($family_xref !== '') {
+                $child_gedcom = $this->visibleGedcom($child);
 
                 if (preg_match_all('/^1\s+ADOP(?:\s+[^\r\n]*)?(?:\R[2-9]\s+[^\r\n]*)*/mi', $child_gedcom, $matches)) {
                     foreach ($matches[0] as $index => $block) {
@@ -2879,9 +2928,7 @@ return new class extends AbstractModule implements ModuleCustomInterface, Module
     {
         $parts = [];
 
-        if (method_exists($child, 'gedcom')) {
-            $parts[] = (string) $child->gedcom();
-        }
+        $parts[] = $this->visibleGedcom($child);
 
         foreach ($this->events($child, ['BIRT', 'ADOP', 'EVEN', 'FACT']) as $event) {
             $parts[] = (string) ($event['value'] ?? '');
@@ -2923,11 +2970,11 @@ return new class extends AbstractModule implements ModuleCustomInterface, Module
         }
 
         if ($direct_child_xref !== '' && $child->xref() === $direct_child_xref) {
-            return $this->relationshipLabel(max(0, $parent_distance - 1), $child->sex(), $wording);
+            return $this->relationshipLabel(max(0, $parent_distance - 1), $this->visibleSex($child), $wording);
         }
 
         if ($parent_distance === 1) {
-            return match ($child->sex()) {
+            return match ($this->visibleSex($child)) {
                 'M' => $prefix . ' brother',
                 'F' => $prefix . ' sister',
                 default => $prefix . ' sibling',
@@ -2935,7 +2982,7 @@ return new class extends AbstractModule implements ModuleCustomInterface, Module
         }
 
         if ($parent_distance === 2) {
-            return match ($child->sex()) {
+            return match ($this->visibleSex($child)) {
                 'M' => $prefix . ' uncle',
                 'F' => $prefix . ' aunt',
                 default => $prefix . ' aunt or uncle',
@@ -2945,7 +2992,7 @@ return new class extends AbstractModule implements ModuleCustomInterface, Module
         $great_count = $parent_distance - 2;
         $great = $great_count === 1 ? 'great-' : $great_count . 'x great-';
 
-        return match ($child->sex()) {
+        return match ($this->visibleSex($child)) {
             'M' => $prefix . ' ' . $great . 'uncle',
             'F' => $prefix . ' ' . $great . 'aunt',
             default => $prefix . ' ' . $great . 'aunt or uncle',
@@ -2967,11 +3014,10 @@ return new class extends AbstractModule implements ModuleCustomInterface, Module
      */
     private function events(object $record, array $tags, int $limit = 0): array
     {
-        if (!method_exists($record, 'gedcom')) {
+        $gedcom = $this->visibleGedcom($record);
+        if ($gedcom === '') {
             return [];
         }
-
-        $gedcom = (string) $record->gedcom();
         $lines = preg_split('/\R/', $gedcom) ?: [];
         $events = [];
         $tag_pattern = implode('|', array_map(static fn (string $tag): string => preg_quote($tag, '/'), $tags));
@@ -3030,11 +3076,10 @@ return new class extends AbstractModule implements ModuleCustomInterface, Module
      */
     private function notes(object $record): array
     {
-        if (!method_exists($record, 'gedcom')) {
+        $gedcom = $this->visibleGedcom($record);
+        if ($gedcom === '') {
             return [];
         }
-
-        $gedcom = (string) $record->gedcom();
         $notes = [];
         $seen = [];
 
@@ -3099,7 +3144,7 @@ return new class extends AbstractModule implements ModuleCustomInterface, Module
 
     private function parentPathWord(Individual $person): string
     {
-        return match ($person->sex()) {
+        return match ($this->visibleSex($person)) {
             'M' => I18N::translate('father'),
             'F' => I18N::translate('mother'),
             default => I18N::translate('parent'),
@@ -3319,7 +3364,7 @@ return new class extends AbstractModule implements ModuleCustomInterface, Module
                 continue;
             }
 
-            $title = method_exists($media, 'fullName') ? html_entity_decode(strip_tags((string) $media->fullName()), ENT_QUOTES | ENT_HTML5, 'UTF-8') : '';
+            $title = $media instanceof GedcomRecord ? (string) ($media->facts(['TITL'])->first()?->value() ?? '') : '';
             $caption = $title !== '' ? '<figcaption class="nab-inline-photo-caption">' . e($title) . '</figcaption>' : '';
             $html[] = '<figure class="nab-inline-photo">' . $image . $caption . '</figure>';
 
