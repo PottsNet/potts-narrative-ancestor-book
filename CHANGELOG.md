@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.9.0-beta.1 - 2026-12-29
+
+### Added
+
+- Explore up to 20 generations, with the selected person counted as generation 1.
+- Discover each visible direct ancestor once using breadth-first traversal, preserving the shortest recorded path and avoiding duplicate expansion and ancestry cycles.
+- Divide large selections into volumes of up to 128 direct-line people (2,048 total maximum); clearly label and separately export each volume. No incomplete book is silently generated when the cap is exceeded.
+- Opt-in summaries of visible recorded siblings of ancestors, deduplicated across all volumes (up to 1,024 siblings). The summaries list names and visible birth/death years, not full collateral narratives.
+- Verify on actual webtrees 2.2.7 and 2.2.8 with synthetic deep, cyclic, collapsed, wide and private pedigrees. This is an opt-in beta; the stable update feed remains 0.8.4.
+
 ## 0.8.4 - 2026-12-29
 
 ### Fixed

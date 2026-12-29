@@ -29,7 +29,11 @@ return new class extends AbstractModule implements ModuleCustomInterface, Module
     use ModuleGlobalTrait;
 
     private const ROUTE_URL = '/tree/{tree}/potts-narrative-ancestor-book';
-    private const CUSTOM_VERSION = '0.8.4';
+    private const CUSTOM_VERSION = '0.9.0-beta.1';
+    private const MAX_GENERATIONS = 20;
+    private const MAX_ANCESTORS = 2048;
+    private const PEOPLE_PER_VOLUME = 128;
+    private const MAX_SIBLINGS = 1024;
     private const GITHUB_REPO_URL = 'https://github.com/PottsNet/potts-narrative-ancestor-book';
     private const LATEST_VERSION_URL = 'https://raw.githubusercontent.com/PottsNet/potts-narrative-ancestor-book/main/latest-version.txt';
 
@@ -157,7 +161,8 @@ return new class extends AbstractModule implements ModuleCustomInterface, Module
             }
         }
 
-        $generations = min(10, max(1, (int) ($query['generations'] ?? 4)));
+        $generations = min(self::MAX_GENERATIONS, max(1, (int) ($query['generations'] ?? 4)));
+        $volume = max(1, (int) ($query['volume'] ?? 1));
 
         $options = [
             'include_media' => ($query['include_media'] ?? '1') === '1',
@@ -167,6 +172,7 @@ return new class extends AbstractModule implements ModuleCustomInterface, Module
             'include_migration' => ($query['include_migration'] ?? '1') === '1',
             'include_children' => ($query['include_children'] ?? '1') === '1',
             'include_notes' => ($query['include_notes'] ?? '1') === '1',
+            'include_siblings' => ($query['include_siblings'] ?? '0') === '1',
             'wording' => (string) ($query['wording'] ?? $default_wording),
             'story_detail' => (string) ($query['story_detail'] ?? 'detailed'),
             'book_sections' => (string) ($query['book_sections'] ?? 'personalised'),
@@ -189,9 +195,14 @@ return new class extends AbstractModule implements ModuleCustomInterface, Module
             $root = $this->individual($xref, $tree);
 
             if ($root instanceof Individual) {
-                $book = $this->buildBook($root, $generations, $options);
+                try {
+                    $book = $this->buildBook($root, $generations, $options, $volume);
+                } catch (\OverflowException | \OutOfRangeException $exception) {
+                    $error = $exception->getMessage();
+                    $book = null;
+                }
 
-                if (($query['download'] ?? '') === 'html') {
+                if ($book !== null && ($query['download'] ?? '') === 'html') {
                     return $this->downloadHtml($book, $tree);
                 }
             } else {
@@ -643,48 +654,90 @@ return new class extends AbstractModule implements ModuleCustomInterface, Module
      * @param array<string,mixed> $options
      * @return array<string,mixed>
      */
-    private function buildBook(Individual $root, int $generations, array $options): array
+    private function buildBook(Individual $root, int $generations, array $options, int $volume): array
     {
-        $seen = [];
-        $by_generation = [];
-        $frontier = [[
+        // Discover each visible individual once, in breadth-first order. The first
+        // path is the shortest; never expand duplicates or malformed ancestry cycles.
+        $seen = [$root->xref() => true];
+        $entries = [[
             'person' => $root,
             'distance' => 0,
             'path' => [],
             'direct_child_xref' => '',
         ]];
 
-        while ($frontier !== []) {
-            $next = [];
+        for ($index = 0; $index < count($entries); ++$index) {
+            $entry = $entries[$index];
+            $person = $entry['person'];
+            $distance = $entry['distance'];
 
-            foreach ($frontier as $entry) {
-                $person = $entry['person'];
-                assert($person instanceof Individual);
-
-                $distance = (int) $entry['distance'];
-                $path = (array) $entry['path'];
-                $direct_child_xref = (string) ($entry['direct_child_xref'] ?? '');
-                $xref = $person->xref();
-
-                if (!isset($seen[$xref])) {
-                    $seen[$xref] = true;
-                    $generation = $distance + 1;
-                    $by_generation[$generation][] = $this->profile($root, $person, $distance, $path, $direct_child_xref, $options);
-                }
-
-                if ($distance + 1 < $generations) {
-                    foreach ($this->parents($person) as $parent) {
-                        $next[] = [
-                            'person' => $parent,
-                            'distance' => $distance + 1,
-                            'path' => [...$path, $this->parentPathWord($parent)],
-                            'direct_child_xref' => $person->xref(),
-                        ];
-                    }
-                }
+            if ($distance + 1 >= $generations) {
+                continue;
             }
 
-            $frontier = $next;
+            foreach ($this->parents($person) as $parent) {
+                $xref = $parent->xref();
+                if (isset($seen[$xref])) {
+                    continue;
+                }
+                if (count($seen) >= self::MAX_ANCESTORS) {
+                    throw new \OverflowException(I18N::translate('This selection exceeds the safe limit of %s direct-line people. Reduce the generation depth; no incomplete book has been generated.', (string) self::MAX_ANCESTORS));
+                }
+                $seen[$xref] = true;
+                $entries[] = [
+                    'person' => $parent,
+                    'distance' => $distance + 1,
+                    'path' => [...$entry['path'], $this->parentPathWord($parent)],
+                    'direct_child_xref' => $person->xref(),
+                ];
+            }
+        }
+
+        $total_people = count($entries);
+        $volume_count = (int) ceil($total_people / self::PEOPLE_PER_VOLUME);
+        if ($volume > $volume_count) {
+            throw new \OutOfRangeException(I18N::translate('That volume does not exist for this selection. Generate the book again to start at volume 1.'));
+        }
+
+        // Optional collateral summaries are assigned once to the first direct
+        // ancestor with a visible recorded sibling link, across all volumes.
+        $siblings_by_ancestor = [];
+        $sibling_seen = [];
+        if ($options['include_siblings']) {
+            foreach (array_slice($entries, 1) as $entry) {
+                $ancestor = $entry['person'];
+                foreach ($this->recordedSiblings($ancestor) as $sibling) {
+                    $xref = $sibling->xref();
+                    if (isset($seen[$xref]) || isset($sibling_seen[$xref])) {
+                        continue;
+                    }
+                    if (count($sibling_seen) >= self::MAX_SIBLINGS) {
+                        throw new \OverflowException(I18N::translate('This selection exceeds the safe limit of %s recorded siblings. Reduce the generation depth or turn off sibling summaries; no incomplete book has been generated.', (string) self::MAX_SIBLINGS));
+                    }
+                    $sibling_seen[$xref] = true;
+                    $siblings_by_ancestor[$ancestor->xref()][] = $sibling;
+                }
+            }
+        }
+
+        $selected = array_slice($entries, ($volume - 1) * self::PEOPLE_PER_VOLUME, self::PEOPLE_PER_VOLUME);
+        $by_generation = [];
+        $volume_siblings = 0;
+        foreach ($selected as $entry) {
+            $person = $entry['person'];
+            $profile = $this->profile($root, $person, $entry['distance'], $entry['path'], $entry['direct_child_xref'], $options);
+            $profile['siblings'] = [];
+            foreach ($siblings_by_ancestor[$person->xref()] ?? [] as $sibling) {
+                $birth = $this->firstEvent($sibling, 'BIRT');
+                $death = $this->firstEvent($sibling, 'DEAT');
+                $profile['siblings'][] = [
+                    'name' => $this->visibleName($sibling),
+                    'birth_year' => $this->yearFromEvent($birth),
+                    'death_year' => $this->yearFromEvent($death),
+                ];
+                ++$volume_siblings;
+            }
+            $by_generation[$entry['distance'] + 1][] = $profile;
         }
 
         $generation_labels = [];
@@ -699,15 +752,22 @@ return new class extends AbstractModule implements ModuleCustomInterface, Module
             'root_name' => $this->visibleName($root),
             'root_xref' => $root->xref(),
             'generations' => $generations,
-            'people_count' => count($seen),
+            'people_count' => count($selected),
+            'total_people' => $total_people,
+            'volume' => $volume,
+            'volume_count' => $volume_count,
+            'sibling_count' => $volume_siblings,
+            'total_siblings' => count($sibling_seen),
             'created' => date('j F Y'),
             'by_generation' => $by_generation,
             'generation_labels' => $generation_labels,
-            'introduction' => $this->bookIntroduction($root, $by_generation, $generations, count($seen), (string) ($options['story_detail'] ?? 'detailed'), $book_sections, (string) ($options['wording'] ?? 'your')),
+            'introduction' => $this->bookIntroduction($root, $by_generation, count($by_generation), count($selected), (string) ($options['story_detail'] ?? 'detailed'), $volume_count > 1 && $book_sections === 'personalised' ? 'generic' : $book_sections, (string) ($options['wording'] ?? 'your')),
             'conclusion' => $this->bookConclusion($root, $by_generation, $book_sections, (string) ($options['wording'] ?? 'your')),
             'query' => [
                 'xref' => $root->xref(),
                 'generations' => $generations,
+                'volume' => $volume,
+                'include_siblings' => $options['include_siblings'] ? '1' : '0',
                 'include_media' => $options['include_media'] ? '1' : '0',
                 'include_occupations' => $options['include_occupations'] ? '1' : '0',
                 'include_residences' => $options['include_residences'] ? '1' : '0',
@@ -935,6 +995,30 @@ return new class extends AbstractModule implements ModuleCustomInterface, Module
         }
 
         return $parents;
+    }
+
+    /**
+     * Recorded siblings in visible child families, not a claim of biological relationship.
+     * Both child links must survive webtrees' record/fact privacy filters.
+     * @return iterable<Individual>
+     */
+    private function recordedSiblings(Individual $ancestor): iterable
+    {
+        foreach ($ancestor->childFamilies() as $family) {
+            if (!$family instanceof Family || !$family->canShow()
+                || !$this->visibleLink($ancestor, 'FAMC', $family)
+                || !$this->visibleLink($family, 'CHIL', $ancestor)) {
+                continue;
+            }
+            foreach ($family->children() as $sibling) {
+                if ($sibling instanceof Individual && $sibling->xref() !== $ancestor->xref()
+                    && $sibling->canShow() && $sibling->canShowName()
+                    && $this->visibleLink($family, 'CHIL', $sibling)
+                    && $this->visibleLink($sibling, 'FAMC', $family)) {
+                    yield $sibling;
+                }
+            }
+        }
     }
 
     /**
@@ -3446,7 +3530,14 @@ return new class extends AbstractModule implements ModuleCustomInterface, Module
         $html .= '<style>body{font-family:Georgia,serif;line-height:1.55;max-width:900px;margin:40px auto;color:#222}.person{break-inside:avoid;margin:0 0 2rem}.photo{float:right;margin:0 0 1rem 1rem}.photo img{width:90px;height:90px;object-fit:cover;border-radius:4px}.nab-story-media-block{width:100%;margin:1rem 0;padding:.75rem;border:1px solid #ddd;border-radius:6px;background:#fafafa;break-inside:avoid}.nab-photo-grid{display:flex;flex-wrap:wrap;gap:.6rem;margin:.55rem 0 0}.nab-inline-photo{margin:0;width:115px;padding:.25rem;border:1px solid #ddd;border-radius:4px;background:#fff;vertical-align:top}.nab-inline-photo img{width:105px;height:105px;object-fit:cover;border-radius:4px;display:block}.nab-inline-photo-caption{display:block;font-size:.82rem;color:#666;line-height:1.2;margin-top:.25rem}.nab-media-text{margin:0 0 .55rem}h1,h2,h3{font-family:Arial,sans-serif}.meta{color:#666}.line{color:#666;font-size:.95rem}</style>';
         $html .= '</head><body>';
         $html .= '<h1>' . e((string) $book['title']) . '</h1><p class="meta">Generated from ' . e($tree->title()) . ' on ' . e((string) $book['created']) . '.</p>';
-        $html .= '<p>This book follows ' . e(strip_tags((string) $book['root_name'])) . ' across ' . e((string) $book['generations']) . ' generations and includes ' . e((string) $book['people_count']) . ' recorded people.</p>';
+        $html .= '<p>Requested depth: ' . e((string) $book['generations']) . ' generations (selected person = generation 1).</p>';
+        $html .= '<p>Volume ' . e((string) $book['volume']) . ' of ' . e((string) $book['volume_count']) . ' — ' . e((string) $book['people_count']) . ' of ' . e((string) $book['total_people']) . ' direct-line people (including the selected person).</p>';
+        if (!empty($book['query']['include_siblings'])) {
+            $html .= '<p>Recorded sibling summaries: ' . e((string) $book['sibling_count']) . ' of ' . e((string) $book['total_siblings']) . '.</p>';
+        }
+        if ($book['volume_count'] > 1) {
+            $filename .= '-volume-' . $book['volume'];
+        }
 
         if (!empty($book['introduction'])) {
             $html .= '<h2>Introduction</h2>';
@@ -3481,6 +3572,14 @@ return new class extends AbstractModule implements ModuleCustomInterface, Module
                     } else {
                         $html .= '<p>' . e((string) $paragraph) . '</p>';
                     }
+                }
+                if (!empty($profile['siblings'])) {
+                    $html .= '<h4>Recorded siblings</h4><ul class="nab-siblings">';
+                    foreach ($profile['siblings'] as $sibling) {
+                        $years = implode(', ', array_filter([$sibling['birth_year'] !== '' ? 'b. ' . $sibling['birth_year'] : '', $sibling['death_year'] !== '' ? 'd. ' . $sibling['death_year'] : '']));
+                        $html .= '<li>' . e($sibling['name']) . ($years !== '' ? ' (' . e($years) . ')' : '') . '</li>';
+                    }
+                    $html .= '</ul>';
                 }
                 foreach ((array) $profile['notes'] as $note) {
                     $html .= '<p><strong>Research note:</strong> ' . e($note) . '</p>';

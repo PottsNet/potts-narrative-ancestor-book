@@ -75,7 +75,7 @@ jobs:
         run: |
           set -euo pipefail
           version=$(sed -n "s/.*private const CUSTOM_VERSION = '\([^']*\)';/\1/p" module.php)
-          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?$ ]]
           package="$RUNNER_TEMP/narrative-package"
           mkdir -p "$package/potts_narrative_ancestor_book" "$RUNNER_TEMP/artifacts"
           cp module.php composer.json LICENSE README.md CHANGELOG.md "$package/potts_narrative_ancestor_book/"

@@ -14,7 +14,7 @@ const opts={xref:'I1',generations:'3',story_detail:'research',include_media:'0',
 const moduleName='_potts_narrative_ancestor_book_';
 const cli=(...args)=>execFileSync('php',[path.join(root,'index.php'),...args],{cwd:root,stdio:'inherit'});
 const sql=(script,...args)=>execFileSync('python3',['-c',script,path.join(root,'data/narrative_fixture.sqlite'),...args],{encoding:'utf8'});
-const gedcom=[
+const fixtureRecords=[
 '0 HEAD','1 SOUR NarrativeFixture','1 GEDC','2 VERS 5.5.1','2 FORM LINEAGE-LINKED','1 CHAR UTF-8',
 '0 @I1@ INDI','1 NAME RestrictedNameToken /RestrictedSurnameToken/','2 RESN privacy','1 NAME Visible /Example/','1 SEX M',
 '1 BIRT','2 DATE 1 JAN 1850','2 PLAC Ballarat, Victoria, Australia',
@@ -25,7 +25,33 @@ const gedcom=[
 '0 @I3@ INDI','1 NAME RestrictedParentToken /Example/','1 SEX M','1 BIRT','2 DATE 1 JAN 1819','1 DEAT Y','1 FAMS @F2@',
 '0 @I4@ INDI','1 NAME RestrictedLivingToken /Example/','1 BIRT','2 DATE 1 JAN 2000','1 RESN privacy',
 '0 @F1@ FAM','1 HUSB @I2@','1 CHIL @I1@',
-'0 @F2@ FAM','1 HUSB @I3@','1 CHIL @I1@','1 RESN privacy','0 TRLR',''].join('\n');
+'0 @F2@ FAM','1 HUSB @I3@','1 CHIL @I1@','1 RESN privacy'];
+// Deep chain with a collapsed branch, a cycle, two visible sibling links and
+// one private sibling. Direct profiles must always retain the shortest path.
+for(let i=1;i<=22;i++){
+ fixtureRecords.push('0 @D'+i+'@ INDI','1 NAME Depth'+String(i).padStart(2,'0')+' /Example/','1 SEX M','1 DEAT Y');
+ if(i<=21)fixtureRecords.push('1 FAMC @DF'+i+'@');
+ if(i>=2)fixtureRecords.push('1 FAMS @DF'+(i-1)+'@');
+ if(i===3)fixtureRecords.push('1 FAMS @DF1@');
+ if(i===1)fixtureRecords.push('1 FAMS @DF20@');
+}
+fixtureRecords.push('0 @DS1@ INDI','1 NAME VisibleSiblingToken /Example/','1 BIRT','2 DATE 1 JAN 1800','1 DEAT','2 DATE 1 JAN 1870','1 FAMC @DF2@','1 FAMC @DF3@');
+fixtureRecords.push('0 @DS2@ INDI','1 NAME PrivateSiblingToken /Example/','1 DEAT Y','1 RESN privacy','1 FAMC @DF2@');
+for(let i=1;i<=21;i++){
+ fixtureRecords.push('0 @DF'+i+'@ FAM','1 HUSB @D'+(i+1)+'@','1 CHIL @D'+i+'@');
+ if(i===1)fixtureRecords.push('1 WIFE @D3@');
+ if(i===20)fixtureRecords.push('1 WIFE @D1@');
+ if(i===2)fixtureRecords.push('1 CHIL @DS1@','1 CHIL @DS2@');
+ if(i===3)fixtureRecords.push('1 CHIL @DS1@');
+}
+// Complete 12-generation pedigree: 255 profiles at depth 8, 4,095 at depth 12.
+for(let i=1;i<=4095;i++){
+ fixtureRecords.push('0 @W'+i+'@ INDI','1 NAME Wide'+String(i).padStart(3,'0')+' /Example/','1 SEX '+(i%2===0?'M':'F'),'1 DEAT Y');
+ if(i<=2047)fixtureRecords.push('1 FAMC @WF'+i+'@');
+ if(i>1)fixtureRecords.push('1 FAMS @WF'+Math.floor(i/2)+'@');
+}
+for(let i=1;i<=2047;i++)fixtureRecords.push('0 @WF'+i+'@ FAM','1 HUSB @W'+(i*2)+'@','1 WIFE @W'+(i*2+1)+'@','1 CHIL @W'+i+'@');
+const gedcom=[...fixtureRecords,'0 TRLR',''].join('\n');
 const browser=await chromium.launch({headless:true});
 const makeContext=async()=>{
  const c=await browser.newContext();
@@ -77,6 +103,53 @@ try{
  fs.writeFileSync(fixture,gedcom);cli('tree-import','narrative-fixture',fixture);
  guest=await makeContext();
  await checkBook(guest,false);
+ const depthOpts={xref:'D1',generations:'20',story_detail:'summary',include_media:'0',include_children:'0',include_siblings:'1',wording:'neutral',book_sections:'none'};
+ const dp=await guest.newPage();
+ await dp.goto(book(depthOpts),{waitUntil:'domcontentloaded',timeout:90000});
+ const directNames=await dp.locator('.nab-person h3').allTextContents();
+ assert.equal(directNames.length,21,'Collapsed paths and cycles must not duplicate profiles');
+ assert.equal(new Set(directNames).size,21);
+ assert.ok(directNames.includes('Depth21 Example'));
+ assert.ok(!directNames.some(name=>name.includes('Depth22')));
+ assert.match(await dp.locator('.nab-volume-summary').innerText(),/Volume 1 of 1.*21 of 21/);
+ const siblingNames=await dp.locator('.nab-siblings li').allTextContents();
+ assert.equal(siblingNames.length,1,'Visible sibling shared by two ancestors must be assigned once');
+ assert.match(siblingNames[0],/VisibleSiblingToken/);
+ assert.ok(!(await dp.locator('.nab-book').innerText()).includes('PrivateSiblingToken'));
+ const depthExport=await guest.request.get(book({...depthOpts,download:'html'}),{timeout:90000});
+ assert.ok(depthExport.ok());
+ const depthHtml=await depthExport.text();
+ assert.equal((depthHtml.match(/class="person"/g)||[]).length,21);
+ assert.equal((depthHtml.match(/VisibleSiblingToken/g)||[]).length,1);
+ assert.ok(!depthHtml.includes('PrivateSiblingToken'));
+ await dp.goto(book({...depthOpts,include_siblings:'0'}),{waitUntil:'domcontentloaded'});
+ assert.equal(await dp.locator('.nab-siblings').count(),0);
+ await dp.close();
+ const wp=await guest.newPage();
+ const wideOpts={...depthOpts,xref:'W1',generations:'8',include_siblings:'0'};
+ await wp.goto(book(wideOpts),{waitUntil:'domcontentloaded',timeout:90000});
+ const names1=await wp.locator('.nab-person h3').allTextContents();
+ assert.equal(names1.length,128);
+ assert.match(await wp.locator('.nab-volume-summary').innerText(),/Volume 1 of 2.*128 of 255/);
+ await wp.getByRole('link',{name:'Next volume'}).click({timeout:90000});
+ const names2=await wp.locator('.nab-person h3').allTextContents();
+ assert.equal(names2.length,127);
+ assert.equal(new Set([...names1,...names2]).size,255,'Volumes must contain all direct profiles without overlaps');
+ assert.match(await wp.locator('.nab-volume-summary').innerText(),/Volume 2 of 2.*127 of 255/);
+ const wideExport=await guest.request.get(book({...wideOpts,volume:'2',download:'html'}),{timeout:90000});
+ assert.match(wideExport.headers()['content-disposition']??'',/volume-2\.html/);
+ const wideHtml=await wideExport.text();
+ assert.equal((wideHtml.match(/class="person"/g)||[]).length,127);
+ assert.match(wideHtml,/Volume 2 of 2/);
+ assert.ok(!wideHtml.includes('<h3>Wide001 Example</h3>'));
+ await wp.goto(book({...wideOpts,volume:'3'}),{waitUntil:'domcontentloaded'});
+ assert.equal(await wp.locator('.nab-book').count(),0);
+ assert.match(await wp.locator('.alert-danger').innerText(),/volume does not exist/i);
+ await wp.goto(book({...wideOpts,generations:'12'}),{waitUntil:'domcontentloaded',timeout:120000});
+ assert.equal(await wp.locator('.nab-book').count(),0,'Over-limit selection must not produce a truncated book');
+ assert.match(await wp.locator('.alert-danger').innerText(),/safe limit.*2048/i);
+ await wp.close();
+ console.log('PASS twenty generations, collapse, cycle, sibling privacy and two complete printable volumes');
  const search=async(c,q)=>{
   const r=await c.request.get(book({action:'search',q}));
   assert.ok(r.ok());return r.json();
