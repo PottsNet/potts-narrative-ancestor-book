@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.8.4 - 2026-12-29
+
+### Fixed
+
+- Apply webtrees record, fact and linked-record visibility controls consistently in ancestor books, person search and HTML exports.
+- Enforce the configured module access level for direct requests.
+- Verify guest and administrator behaviour with synthetic records on webtrees 2.2.7 and 2.2.8.
+
+### Changed
+
+- Keep the existing ten-generation limit; larger books need separate performance testing.
+
 ## 0.8.3 - 2026-07-06
 
 ### Fixed
