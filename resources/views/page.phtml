@@ -506,7 +506,7 @@ if (is_array($book)) {
                         <h4>Recorded siblings</h4>
                         <ul class="nab-siblings">
                             <?php foreach ($profile['siblings'] as $sibling): ?>
-                                <?php $years = implode(' – ', array_filter([$sibling['birth_year'], $sibling['death_year']], static fn ($year) => $year !== '')); ?>
+                                <?php $years = implode(', ', array_filter([$sibling['birth_year'] !== '' ? 'b. ' . $sibling['birth_year'] : '', $sibling['death_year'] !== '' ? 'd. ' . $sibling['death_year'] : ''])); ?>
                                 <li><?= e($sibling['name']) ?><?= $years !== '' ? ' (' . e($years) . ')' : '' ?></li>
                             <?php endforeach ?>
                         </ul>
