@@ -285,8 +285,8 @@ if (is_array($book)) {
 
             <div>
                 <label for="nab-generations">Generations</label>
-                <input type="number" id="nab-generations" name="generations" value="<?= e((string) $generations) ?>" min="1" max="10">
-                <small>Recommended: 4 to 6. Maximum: 10.</small>
+                <input type="number" id="nab-generations" name="generations" value="<?= e((string) $generations) ?>" min="1" max="20">
+                <small>Selected person = generation 1. Larger books are divided into volumes of up to 128 direct-line people. Maximum: 20 generations / 2,048 direct-line people.</small>
             </div>
 
             <div>
@@ -323,6 +323,7 @@ if (is_array($book)) {
             <label><input type="hidden" name="include_education" value="0"><input type="checkbox" name="include_education" value="1"<?= nab_checked($options, 'include_education') ?>> Include education</label>
             <label><input type="hidden" name="include_migration" value="0"><input type="checkbox" name="include_migration" value="1"<?= nab_checked($options, 'include_migration') ?>> Include migration / naturalisation</label>
             <label><input type="hidden" name="include_children" value="0"><input type="checkbox" name="include_children" value="1"<?= nab_checked($options, 'include_children') ?>> Include children in the chronological story</label>
+            <label><input type="hidden" name="include_siblings" value="0"><input type="checkbox" name="include_siblings" value="1"<?= nab_checked($options, 'include_siblings') ?>> Include recorded siblings of ancestors (name and years, up to 1,024)</label>
             <label><input type="hidden" name="include_notes" value="0"><input type="checkbox" name="include_notes" value="1"<?= nab_checked($options, 'include_notes') ?>> Include notes</label>
         </div>
 
@@ -420,10 +421,25 @@ if (is_array($book)) {
 
 <?php if (is_array($book)): ?>
     <article class="nab-book">
+        <?php if ($book['volume_count'] > 1): ?>
+            <nav class="nab-actions noprint" aria-label="Book volumes">
+                <?php if ($book['volume'] > 1): ?>
+                    <a class="btn btn-secondary" href="<?= e($base_path . '?' . http_build_query(array_merge($base_query, $book['query'], ['volume' => $book['volume'] - 1]))) ?>">Previous volume</a>
+                <?php endif ?>
+                <span>Volume <?= e((string) $book['volume']) ?> of <?= e((string) $book['volume_count']) ?></span>
+                <?php if ($book['volume'] < $book['volume_count']): ?>
+                    <a class="btn btn-secondary" href="<?= e($base_path . '?' . http_build_query(array_merge($base_query, $book['query'], ['volume' => $book['volume'] + 1]))) ?>">Next volume</a>
+                <?php endif ?>
+            </nav>
+        <?php endif ?>
         <section class="nab-cover">
             <h1><?= e(strip_tags((string) $book['title'])) ?></h1>
             <p class="nab-meta">Prepared from <?= e($tree->title()) ?> on <?= e((string) $book['created']) ?>.</p>
-            <p>This book follows <?= e(strip_tags((string) $book['root_name'])) ?> across <?= e((string) $book['generations']) ?> generation<?= (int) $book['generations'] === 1 ? '' : 's' ?> and includes <?= e((string) $book['people_count']) ?> recorded people.</p>
+            <p>Requested depth: <?= e((string) $book['generations']) ?> generations (selected person = generation 1).</p>
+            <p class="nab-volume-summary">Volume <?= e((string) $book['volume']) ?> of <?= e((string) $book['volume_count']) ?> — <?= e((string) $book['people_count']) ?> of <?= e((string) $book['total_people']) ?> direct-line people (including the selected person).</p>
+            <?php if ($options['include_siblings']): ?>
+                <p>Recorded sibling summaries: <?= e((string) $book['sibling_count']) ?> of <?= e((string) $book['total_siblings']) ?>.</p>
+            <?php endif ?>
         </section>
 
         <section class="nab-toc">
@@ -485,6 +501,16 @@ if (is_array($book)) {
                             <p class="nab-story-paragraph"><?= e((string) $paragraph) ?></p>
                         <?php endif ?>
                     <?php endforeach ?>
+
+                    <?php if (!empty($profile['siblings'])): ?>
+                        <h4>Recorded siblings</h4>
+                        <ul class="nab-siblings">
+                            <?php foreach ($profile['siblings'] as $sibling): ?>
+                                <?php $years = implode(' – ', array_filter([$sibling['birth_year'], $sibling['death_year']], static fn ($year) => $year !== '')); ?>
+                                <li><?= e($sibling['name']) ?><?= $years !== '' ? ' (' . e($years) . ')' : '' ?></li>
+                            <?php endforeach ?>
+                        </ul>
+                    <?php endif ?>
 
                     <?php foreach ((array) $profile['notes'] as $note): ?>
                         <div class="nab-note"><strong>Research note:</strong> <?= e((string) $note) ?></div>
