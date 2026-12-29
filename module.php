@@ -29,7 +29,7 @@ return new class extends AbstractModule implements ModuleCustomInterface, Module
     use ModuleGlobalTrait;
 
     private const ROUTE_URL = '/tree/{tree}/potts-narrative-ancestor-book';
-    private const CUSTOM_VERSION = '0.8.4';
+    private const CUSTOM_VERSION = '0.9.0-beta.1';
     private const MAX_GENERATIONS = 20;
     private const MAX_ANCESTORS = 2048;
     private const PEOPLE_PER_VOLUME = 128;
@@ -3576,7 +3576,7 @@ return new class extends AbstractModule implements ModuleCustomInterface, Module
                 if (!empty($profile['siblings'])) {
                     $html .= '<h4>Recorded siblings</h4><ul class="nab-siblings">';
                     foreach ($profile['siblings'] as $sibling) {
-                        $years = implode(' – ', array_filter([$sibling['birth_year'], $sibling['death_year']], static fn ($year) => $year !== ''));
+                        $years = implode(', ', array_filter([$sibling['birth_year'] !== '' ? 'b. ' . $sibling['birth_year'] : '', $sibling['death_year'] !== '' ? 'd. ' . $sibling['death_year'] : '']));
                         $html .= '<li>' . e($sibling['name']) . ($years !== '' ? ' (' . e($years) . ')' : '') . '</li>';
                     }
                     $html .= '</ul>';
