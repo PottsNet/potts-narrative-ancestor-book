@@ -1,0 +1,71 @@
+name: Publish verified beta release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tested_sha:
+        description: Full tested PR commit SHA (must be in main)
+        required: true
+        type: string
+      run_id:
+        description: Successful Narrative book browser verification run ID
+        required: true
+        type: string
+      version:
+        description: Beta version (for example 0.9.0-beta.1)
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TESTED_SHA: ${{ inputs.tested_sha }}
+      RUN_ID: ${{ inputs.run_id }}
+      VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Check verified commit and artifact provenance
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$TESTED_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]]
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-beta\.[0-9]+$ ]]
+          git merge-base --is-ancestor "$TESTED_SHA" HEAD
+          git show "$TESTED_SHA:module.php" | grep -Fq "private const CUSTOM_VERSION = '$VERSION';"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" |
+            jq -e --arg sha "$TESTED_SHA" --arg repo "$GITHUB_REPOSITORY" '
+              .head_sha == $sha and .status == "completed" and .conclusion == "success"
+              and .path == ".github/workflows/narrative-browser.yml"
+              and .event == "pull_request" and .head_repository.full_name == $repo'
+          git show "$TESTED_SHA:CHANGELOG.md" > "$RUNNER_TEMP/beta-changelog.md"
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-narrative-package
+          path: verified
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ github.token }}
+      - name: Validate and publish beta package only
+        shell: bash
+        run: |
+          set -euo pipefail
+          zipname="potts_narrative_ancestor_book_v$VERSION.zip"
+          cd verified
+          sha256sum -c "potts_narrative_ancestor_book_v$VERSION-SHA256SUMS.txt"
+          unzip -tq "$zipname"
+          test "$(unzip -p "$zipname" potts_narrative_ancestor_book/latest-version.txt)" = "$VERSION"
+          git -C "$GITHUB_WORKSPACE" show "$TESTED_SHA:module.php" | cmp - <(unzip -p "$zipname" potts_narrative_ancestor_book/module.php)
+          notes="$RUNNER_TEMP/beta-notes.md"
+          awk -v header="## $VERSION " 'index($0,header)==1 { copying=1; next } copying && /^## / { exit } copying { print }' "$RUNNER_TEMP/beta-changelog.md" > "$notes"
+          test -s "$notes"
+          printf '\n**SHA-256:** `%s`\n\nThis is an opt-in testing release. The normal update feed is unchanged.\n' "$(sha256sum "$zipname" | cut -d ' ' -f 1)" >> "$notes"
+          gh release create "v$VERSION" "$zipname" --target "$TESTED_SHA" --prerelease --latest=false --title "v$VERSION" --notes-file "$notes"
