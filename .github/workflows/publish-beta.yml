@@ -41,7 +41,7 @@ jobs:
           [[ "$RUN_ID" =~ ^[0-9]+$ ]]
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-beta\.[0-9]+$ ]]
           git merge-base --is-ancestor "$TESTED_SHA" HEAD
-          git show "$TESTED_SHA:module.php" | grep -Fq "private const CUSTOM_VERSION = '$VERSION';"
+          git show "$TESTED_SHA:module.php" | grep -F "private const CUSTOM_VERSION = '$VERSION';" >/dev/null
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" |
             jq -e --arg sha "$TESTED_SHA" --arg repo "$GITHUB_REPOSITORY" '
               .head_sha == $sha and .status == "completed" and .conclusion == "success"
