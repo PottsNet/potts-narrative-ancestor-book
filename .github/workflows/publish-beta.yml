@@ -1,6 +1,9 @@
 name: Publish verified beta release
 
 on:
+  push:
+    branches:
+      - 'release-beta/0.9.0-beta.1'
   workflow_dispatch:
     inputs:
       tested_sha:
@@ -25,9 +28,9 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       GH_TOKEN: ${{ github.token }}
-      TESTED_SHA: ${{ inputs.tested_sha }}
-      RUN_ID: ${{ inputs.run_id }}
-      VERSION: ${{ inputs.version }}
+      TESTED_SHA: ${{ inputs.tested_sha || 'adba219939ff1a92974b7060afabf50f8c8185f5' }}
+      RUN_ID: ${{ inputs.run_id || '52436332613' }}
+      VERSION: ${{ inputs.version || '0.9.0-beta.1' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -52,7 +55,7 @@ jobs:
         with:
           name: verified-narrative-package
           path: verified
-          run-id: ${{ inputs.run_id }}
+          run-id: ${{ inputs.run_id || '52436332613' }}
           github-token: ${{ github.token }}
       - name: Validate and publish beta package only
         shell: bash
