@@ -44,13 +44,13 @@ for(let i=1;i<=21;i++){
  if(i===2)fixtureRecords.push('1 CHIL @DS1@','1 CHIL @DS2@');
  if(i===3)fixtureRecords.push('1 CHIL @DS1@');
 }
-// Complete 8-generation pedigree: exactly 255 unique direct-line people.
-for(let i=1;i<=255;i++){
+// Complete 12-generation pedigree: 255 profiles at depth 8, 4,095 at depth 12.
+for(let i=1;i<=4095;i++){
  fixtureRecords.push('0 @W'+i+'@ INDI','1 NAME Wide'+String(i).padStart(3,'0')+' /Example/','1 SEX '+(i%2===0?'M':'F'),'1 DEAT Y');
- if(i<=127)fixtureRecords.push('1 FAMC @WF'+i+'@');
+ if(i<=2047)fixtureRecords.push('1 FAMC @WF'+i+'@');
  if(i>1)fixtureRecords.push('1 FAMS @WF'+Math.floor(i/2)+'@');
 }
-for(let i=1;i<=127;i++)fixtureRecords.push('0 @WF'+i+'@ FAM','1 HUSB @W'+(i*2)+'@','1 WIFE @W'+(i*2+1)+'@','1 CHIL @W'+i+'@');
+for(let i=1;i<=2047;i++)fixtureRecords.push('0 @WF'+i+'@ FAM','1 HUSB @W'+(i*2)+'@','1 WIFE @W'+(i*2+1)+'@','1 CHIL @W'+i+'@');
 const gedcom=[...fixtureRecords,'0 TRLR',''].join('\n');
 const browser=await chromium.launch({headless:true});
 const makeContext=async()=>{
@@ -145,6 +145,9 @@ try{
  await wp.goto(book({...wideOpts,volume:'3'}),{waitUntil:'domcontentloaded'});
  assert.equal(await wp.locator('.nab-book').count(),0);
  assert.match(await wp.locator('.alert-danger').innerText(),/volume does not exist/i);
+ await wp.goto(book({...wideOpts,generations:'12'}),{waitUntil:'domcontentloaded',timeout:120000});
+ assert.equal(await wp.locator('.nab-book').count(),0,'Over-limit selection must not produce a truncated book');
+ assert.match(await wp.locator('.alert-danger').innerText(),/safe limit.*2048/i);
  await wp.close();
  console.log('PASS twenty generations, collapse, cycle, sibling privacy and two complete printable volumes');
  const search=async(c,q)=>{
